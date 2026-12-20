@@ -5,10 +5,14 @@ on:
 permissions:
   contents: read
 jobs:
-  measure:
+  baseline:
     if: github.repository == 'RyoHirota68/SwiftFormat'
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [full, narrowed]
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -16,41 +20,35 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build the tests
+      - uses: actions/checkout@v6
+        with:
+          repository: RyoHirota68/xcmutate
+          ref: swiftpm-baseline-progress
+          path: xcmutate-src
+          persist-credentials: false
+      - name: Build xcmutate
         run: |
-          swift --version; sysctl -n hw.ncpu
+          swift --version
+          mv xcmutate-src "$RUNNER_TEMP/xcmutate-src"
+          cd "$RUNNER_TEMP/xcmutate-src" && git log --oneline -1 && swift build -c release 2>&1 | tail -1
+          echo "$RUNNER_TEMP/xcmutate-src/.build/release" >> "$GITHUB_PATH"
+      - name: Run
+        env:
+          SCOPE: ${{ matrix.scope }}
+        run: |
           git config --global user.name 'CI Test'
           git config --global user.email 'ci-test@example.invalid'
-          swift build --build-tests 2>&1 | tail -2
-      - name: Plain swift test (one process)
-        run: |
           out="$RUNNER_TEMP/reports"; mkdir -p "$out"
-          start=$(date +%s)
-          swift test --skip-build > "$out/plain.log" 2>&1; echo "status $?"
-          echo "plain: $(( $(date +%s) - start ))s"; grep 'Executed [0-9]* tests' "$out/plain.log" | tail -1
-      - name: --parallel, one suite (352 tests)
-        run: |
-          out="$RUNNER_TEMP/reports"
-          start=$(date +%s)
-          swift test --skip-build --parallel --filter '^SwiftFormatTests\.TokenizerTests' --xunit-output "$out/suite.xml" > "$out/suite.log" 2>&1; echo "status $?"
-          echo "one suite with --parallel: $(( $(date +%s) - start ))s, $(grep -c '^\[' "$out/suite.log") progress lines"
-          head -3 "$out/suite.log"
-      - name: --parallel --xunit-output, as xcmutate runs it (stopped after 40 minutes)
-        run: |
-          out="$RUNNER_TEMP/reports"
-          start=$(date +%s)
-          swift test --skip-build --parallel --xunit-output "$out/all.xml" > "$out/parallel.log" 2>&1 &
-          pid=$!
-          while kill -0 $pid 2>/dev/null; do
-            sleep 60
-            now=$(( $(date +%s) - start ))
-            echo "after ${now}s: $(grep -c '^\[' "$out/parallel.log") progress lines, last: $(grep '^\[' "$out/parallel.log" | tail -1 | cut -c1-120); processes: $(pgrep -f 'xctest -XCTest' | wc -l | tr -d ' ')"
-            if [ $now -ge 2400 ]; then kill -TERM $pid; pkill -KILL -f "$PWD/.build/" ; echo "stopped at 40 minutes"; break; fi
-          done
-          wait $pid; echo "status $?, $(( $(date +%s) - start ))s"
-          tail -5 "$out/parallel.log"
+          narrow=()
+          if [[ "$SCOPE" == narrowed ]]; then
+            narrow=(--only-testing SwiftFormatTests/TokenizerTests --only-testing SwiftFormatTests/IndentTests --only-testing SwiftFormatTests/WrapArgumentsTests)
+          fi
+          xcmutate run --package . --runner swiftpm "${narrow[@]}" \
+            --only 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1' \
+            --work-dir "$RUNNER_TEMP/wd" --report json:"$out/result.json" Sources/Tokenizer.swift 2>&1 | tee "$out/run.txt" || true
+          cp "$RUNNER_TEMP/wd/logs/baseline.log" "$out/" 2>/dev/null || true
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: measure
+          name: baseline-${{ matrix.scope }}
           path: ${{ runner.temp }}/reports
