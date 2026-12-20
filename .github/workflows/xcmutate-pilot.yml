@@ -30,20 +30,30 @@ jobs:
           tar -xzf "$name.tar.gz"
           "$name/xcmutate" --version
           echo "$PWD/$name" >> "$GITHUB_PATH"
-      - name: Mutation test with baseline
+      - name: Recheck against broader test selection before the change
         run: |
           out="$RUNNER_TEMP/reports"
-          src="Sources/Tokenizer.swift"
-          xcmutate list --keys "$src" > "$out/list.txt"
-          head -12 "$out/list.txt"
-          selected=()
-          while IFS= read -r key; do
-            selected+=(--only "$key")
-          done < <(grep -Eo 'Sources/Tokenizer.swift::[^:]*[^ ]*::[[:xdigit:]]{16}' "$out/list.txt" | grep -E 'unescaped|columnWidth|isEndOfScope' | sort -u)
-          echo "Selected ${#selected[@]} arguments"
-          xcmutate run --package . --runner swiftpm --only-testing SwiftFormatTests/TokenizerTests --max-mutants 20 \
-            --report json:"$out/result.json" --report html:"$out/result.html" \
-            ${selected[@]+"${selected[@]}"} "$src" 2>&1 | tee "$out/run.txt"
+          xcmutate run --package . --runner swiftpm --only 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1' \
+            --report json:"$out/before.json" --report html:"$out/before.html" \
+            'Sources/Tokenizer.swift' 2>&1 | tee "$out/before.txt"
+      - name: Apply test change and recheck
+        if: always()
+        run: |
+          git fetch --depth=1 origin 458be42f8da22d1228eb2bfe6fb5e1b9b95ac1cd
+          git restore --source=FETCH_HEAD -- 'Tests/TokenizerTests.swift'
+          git diff --check
+          git diff --stat
+          out="$RUNNER_TEMP/reports"
+          xcmutate run --package . --runner swiftpm --only-testing SwiftFormatTests/TokenizerTests --only 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1' \
+            --report json:"$out/after.json" --report html:"$out/after.html" \
+            'Sources/Tokenizer.swift' 2>&1 | tee "$out/after.txt"
+      - name: Test suite
+        if: always()
+        run: |
+          swift test 2>&1 | tee "$RUNNER_TEMP/reports/tests.txt" | tail -15
+      - name: Lint the proposed test
+        if: always()
+        run: ./format.sh --lint Tests/TokenizerTests.swift
       - uses: actions/upload-artifact@v6
         if: always()
         with:
