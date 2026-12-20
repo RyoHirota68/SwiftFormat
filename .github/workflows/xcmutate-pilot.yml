@@ -1,0 +1,51 @@
+name: xcmutate pilot
+on:
+  push:
+    branches: [experiment/xcmutate]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'RyoHirota68/SwiftFormat'
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install xcmutate 0.20.0
+        run: |
+          git rev-parse HEAD
+          swift --version
+          cd "$RUNNER_TEMP"
+          mkdir -p reports
+          name=xcmutate-0.20.0-macos-universal
+          base=https://github.com/RyoHirota68/xcmutate/releases/download/v0.20.0
+          curl --retry 3 -fsSLO "$base/$name.tar.gz"
+          curl --retry 3 -fsSLO "$base/$name.tar.gz.sha256"
+          shasum -a 256 -c "$name.tar.gz.sha256"
+          tar -xzf "$name.tar.gz"
+          "$name/xcmutate" --version
+          echo "$PWD/$name" >> "$GITHUB_PATH"
+      - name: Mutation test with baseline
+        run: |
+          out="$RUNNER_TEMP/reports"
+          src="Sources/Tokenizer.swift"
+          xcmutate list --keys "$src" > "$out/list.txt"
+          head -12 "$out/list.txt"
+          selected=()
+          while IFS= read -r key; do
+            selected+=(--only "$key")
+          done < <(grep -Eo 'Sources/Tokenizer.swift::[^:]*[^ ]*::[[:xdigit:]]{16}' "$out/list.txt" | grep -E 'unescaped|columnWidth|isEndOfScope' | sort -u)
+          echo "Selected ${#selected[@]} arguments"
+          xcmutate run --package . --runner swiftpm --only-testing SwiftFormatTests/TokenizerTests --max-mutants 20 \
+            --report json:"$out/result.json" --report html:"$out/result.html" \
+            ${selected[@]+"${selected[@]}"} "$src" 2>&1 | tee "$out/run.txt"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: xcmutate-results
+          path: ${{ runner.temp }}/reports
