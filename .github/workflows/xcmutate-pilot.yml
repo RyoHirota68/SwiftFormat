@@ -30,32 +30,30 @@ jobs:
           tar -xzf "$name.tar.gz"
           "$name/xcmutate" --version
           echo "$PWD/$name" >> "$GITHUB_PATH"
-      - name: Recheck against broader test selection before the change
+      - name: Check original, mutant, then new test on both
         run: |
           out="$RUNNER_TEMP/reports"
-          xcmutate run --package . --runner swiftpm --only 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1' \
-            --report json:"$out/before.json" --report html:"$out/before.html" \
-            'Sources/Tokenizer.swift' 2>&1 | tee "$out/before.txt"
-      - name: Apply test change and recheck
-        if: always()
-        run: |
+          swift test > "$out/baseline.log" 2>&1
+          tail -8 "$out/baseline.log"
+          xcmutate apply 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1'
+          git diff -- Sources/Tokenizer.swift
+          swift test > "$out/mutated.log" 2>&1 || grep -m 5 'error:' "$out/mutated.log"
+          tail -8 "$out/mutated.log"
           git fetch --depth=1 origin 458be42f8da22d1228eb2bfe6fb5e1b9b95ac1cd
-          git restore --source=FETCH_HEAD -- 'Tests/TokenizerTests.swift'
-          git diff --check
-          git diff --stat
-          out="$RUNNER_TEMP/reports"
-          xcmutate run --package . --runner swiftpm --only-testing SwiftFormatTests/TokenizerTests --only 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1' \
-            --report json:"$out/after.json" --report html:"$out/after.html" \
-            'Sources/Tokenizer.swift' 2>&1 | tee "$out/after.txt"
-      - name: Test suite
+          git restore --source=FETCH_HEAD -- Tests/TokenizerTests.swift
+          if swift test --filter testClosingDelimiterRequiresOpeningToken > "$out/detection.log" 2>&1; then
+            echo "Expected the new test to detect the mutant"
+            exit 1
+          fi
+          grep -m 2 'XCTAssertFalse failed' "$out/detection.log"
+          git restore -- Sources/Tokenizer.swift
+          swift test > "$out/after.log" 2>&1
+          tail -8 "$out/after.log"
+      - name: Lint
         if: always()
-        run: |
-          swift test 2>&1 | tee "$RUNNER_TEMP/reports/tests.txt" | tail -15
-      - name: Lint the proposed test
-        if: always()
-        run: ./format.sh --lint Tests/TokenizerTests.swift
+        run: ./format.sh --lint
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: xcmutate-results
+          name: direct-comparison
           path: ${{ runner.temp }}/reports
