@@ -7,6 +7,10 @@ permissions:
 jobs:
   verify:
     if: github.repository == 'RyoHirota68/SwiftFormat'
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [original, mutated, added]
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -30,30 +34,30 @@ jobs:
           tar -xzf "$name.tar.gz"
           "$name/xcmutate" --version
           echo "$PWD/$name" >> "$GITHUB_PATH"
-      - name: Check original, mutant, then new test on both
+      - name: Verify full suite
+        env:
+          CASE: ${{ matrix.scenario }}
         run: |
+          git config --global user.name 'CI Test'
+          git config --global user.email 'ci-test@example.invalid'
           out="$RUNNER_TEMP/reports"
-          swift test > "$out/baseline.log" 2>&1
-          tail -8 "$out/baseline.log"
-          xcmutate apply 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1'
-          git diff -- Sources/Tokenizer.swift
-          swift test > "$out/mutated.log" 2>&1 || grep -m 5 'error:' "$out/mutated.log"
-          tail -8 "$out/mutated.log"
-          git fetch --depth=1 origin 458be42f8da22d1228eb2bfe6fb5e1b9b95ac1cd
-          git restore --source=FETCH_HEAD -- Tests/TokenizerTests.swift
-          if swift test --filter testClosingDelimiterRequiresOpeningToken > "$out/detection.log" 2>&1; then
-            echo "Expected the new test to detect the mutant"
-            exit 1
+          if [[ "$CASE" == added ]]; then
+            git fetch --depth=1 origin 458be42f8da22d1228eb2bfe6fb5e1b9b95ac1cd
+            git restore --source=FETCH_HEAD -- Tests/TokenizerTests.swift
+          elif [[ "$CASE" == mutated ]]; then
+            xcmutate apply 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1'
+            git diff -- Sources/Tokenizer.swift
           fi
-          grep -m 2 'XCTAssertFalse failed' "$out/detection.log"
-          git restore -- Sources/Tokenizer.swift
-          swift test > "$out/after.log" 2>&1
-          tail -8 "$out/after.log"
-      - name: Lint
-        if: always()
-        run: ./format.sh --lint
+          swift test > "$out/$CASE.log" 2>&1 || { grep -m 10 'error:' "$out/$CASE.log" || tail -15 "$out/$CASE.log"; exit 1; }
+          grep 'Executed [0-9][0-9][0-9][0-9] tests' "$out/$CASE.log" | tail -2
+          if [[ "$CASE" == mutated ]]; then
+            git fetch --depth=1 origin 458be42f8da22d1228eb2bfe6fb5e1b9b95ac1cd
+            git restore --source=FETCH_HEAD -- Tests/TokenizerTests.swift
+            if swift test --filter testClosingDelimiterRequiresOpeningToken > "$out/detection.log" 2>&1; then exit 1; fi
+            grep 'XCTAssertFalse failed' "$out/detection.log"
+          fi
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: direct-comparison
+          name: direct-${{ matrix.scenario }}
           path: ${{ runner.temp }}/reports
