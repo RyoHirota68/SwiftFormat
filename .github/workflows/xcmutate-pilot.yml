@@ -1,18 +1,14 @@
 name: xcmutate pilot
 on:
   push:
-    branches: [experiment/xcmutate]
+    branches: [experiment/xcmutate-116]
 permissions:
   contents: read
 jobs:
-  verify:
+  measure:
     if: github.repository == 'RyoHirota68/SwiftFormat'
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: [tab, carriage, added]
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -20,48 +16,41 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install xcmutate 0.20.0
+      - name: Build the tests
         run: |
-          git rev-parse HEAD
-          swift --version
-          cd "$RUNNER_TEMP"
-          mkdir -p reports
-          name=xcmutate-0.20.0-macos-universal
-          base=https://github.com/RyoHirota68/xcmutate/releases/download/v0.20.0
-          curl --retry 3 -fsSLO "$base/$name.tar.gz"
-          curl --retry 3 -fsSLO "$base/$name.tar.gz.sha256"
-          shasum -a 256 -c "$name.tar.gz.sha256"
-          tar -xzf "$name.tar.gz"
-          "$name/xcmutate" --version
-          echo "$PWD/$name" >> "$GITHUB_PATH"
-      - name: Verify full suite
-        env:
-          CASE: ${{ matrix.scenario }}
-        run: |
+          swift --version; sysctl -n hw.ncpu
           git config --global user.name 'CI Test'
           git config --global user.email 'ci-test@example.invalid'
+          swift build --build-tests 2>&1 | tail -2
+      - name: Plain swift test (one process)
+        run: |
+          out="$RUNNER_TEMP/reports"; mkdir -p "$out"
+          start=$(date +%s)
+          swift test --skip-build > "$out/plain.log" 2>&1; echo "status $?"
+          echo "plain: $(( $(date +%s) - start ))s"; grep 'Executed [0-9]* tests' "$out/plain.log" | tail -1
+      - name: --parallel, one suite (352 tests)
+        run: |
           out="$RUNNER_TEMP/reports"
-          if [[ "$CASE" == added ]]; then
-            git fetch --depth=1 origin 09094068a13f7442affb42f6f662a294a130edff
-            git restore --source=FETCH_HEAD -- Tests/TokenizerTests.swift
-          else
-            id=8cd8316a3e4cd054
-            if [[ "$CASE" == carriage ]]; then id=0aee8de55539aa4e; fi
-            xcmutate apply "Sources/Tokenizer.swift::extension Token.unescaped()::switch-case-removal::$id"
-            git diff -- Sources/Tokenizer.swift
-          fi
-          swift test > "$out/$CASE.log" 2>&1 || { grep -m 10 'error:' "$out/$CASE.log" || tail -15 "$out/$CASE.log"; exit 1; }
-          grep 'Executed [0-9][0-9][0-9][0-9] tests' "$out/$CASE.log" | tail -2
-          if [[ "$CASE" != added ]]; then
-            git fetch --depth=1 origin 09094068a13f7442affb42f6f662a294a130edff
-            git restore --source=FETCH_HEAD -- Tests/TokenizerTests.swift
-            if swift test --filter testUnescapeTabAndCarriageReturn > "$out/detection.log" 2>&1; then exit 1; fi
-            grep 'XCTAssertEqual failed' "$out/detection.log"
-          else
-            ./format.sh --lint Tests/TokenizerTests.swift
-          fi
+          start=$(date +%s)
+          swift test --skip-build --parallel --filter '^SwiftFormatTests\.TokenizerTests' --xunit-output "$out/suite.xml" > "$out/suite.log" 2>&1; echo "status $?"
+          echo "one suite with --parallel: $(( $(date +%s) - start ))s, $(grep -c '^\[' "$out/suite.log") progress lines"
+          head -3 "$out/suite.log"
+      - name: --parallel --xunit-output, as xcmutate runs it (stopped after 40 minutes)
+        run: |
+          out="$RUNNER_TEMP/reports"
+          start=$(date +%s)
+          swift test --skip-build --parallel --xunit-output "$out/all.xml" > "$out/parallel.log" 2>&1 &
+          pid=$!
+          while kill -0 $pid 2>/dev/null; do
+            sleep 60
+            now=$(( $(date +%s) - start ))
+            echo "after ${now}s: $(grep -c '^\[' "$out/parallel.log") progress lines, last: $(grep '^\[' "$out/parallel.log" | tail -1 | cut -c1-120); processes: $(pgrep -f 'xctest -XCTest' | wc -l | tr -d ' ')"
+            if [ $now -ge 2400 ]; then kill -TERM $pid; pkill -KILL -f "$PWD/.build/" ; echo "stopped at 40 minutes"; break; fi
+          done
+          wait $pid; echo "status $?, $(( $(date +%s) - start ))s"
+          tail -5 "$out/parallel.log"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: direct-${{ matrix.scenario }}
+          name: measure
           path: ${{ runner.temp }}/reports
