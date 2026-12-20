@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [original, mutated, added]
+        scenario: [tab, carriage, added]
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -42,19 +42,23 @@ jobs:
           git config --global user.email 'ci-test@example.invalid'
           out="$RUNNER_TEMP/reports"
           if [[ "$CASE" == added ]]; then
-            git fetch --depth=1 origin 458be42f8da22d1228eb2bfe6fb5e1b9b95ac1cd
+            git fetch --depth=1 origin 09094068a13f7442affb42f6f662a294a130edff
             git restore --source=FETCH_HEAD -- Tests/TokenizerTests.swift
-          elif [[ "$CASE" == mutated ]]; then
-            xcmutate apply 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1'
+          else
+            id=8cd8316a3e4cd054
+            if [[ "$CASE" == carriage ]]; then id=0aee8de55539aa4e; fi
+            xcmutate apply "Sources/Tokenizer.swift::extension Token.unescaped()::switch-case-removal::$id"
             git diff -- Sources/Tokenizer.swift
           fi
           swift test > "$out/$CASE.log" 2>&1 || { grep -m 10 'error:' "$out/$CASE.log" || tail -15 "$out/$CASE.log"; exit 1; }
           grep 'Executed [0-9][0-9][0-9][0-9] tests' "$out/$CASE.log" | tail -2
-          if [[ "$CASE" == mutated ]]; then
-            git fetch --depth=1 origin 458be42f8da22d1228eb2bfe6fb5e1b9b95ac1cd
+          if [[ "$CASE" != added ]]; then
+            git fetch --depth=1 origin 09094068a13f7442affb42f6f662a294a130edff
             git restore --source=FETCH_HEAD -- Tests/TokenizerTests.swift
-            if swift test --filter testClosingDelimiterRequiresOpeningToken > "$out/detection.log" 2>&1; then exit 1; fi
-            grep 'XCTAssertFalse failed' "$out/detection.log"
+            if swift test --filter testUnescapeTabAndCarriageReturn > "$out/detection.log" 2>&1; then exit 1; fi
+            grep 'XCTAssertEqual failed' "$out/detection.log"
+          else
+            ./format.sh --lint Tests/TokenizerTests.swift
           fi
       - uses: actions/upload-artifact@v6
         if: always()
