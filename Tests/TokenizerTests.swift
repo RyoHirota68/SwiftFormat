@@ -85,6 +85,12 @@ final class TokenizerTests: XCTestCase {
         XCTAssertEqual(tokenize(input), output)
     }
 
+    func testClosingDelimiterRequiresOpeningToken() {
+        let closing = Token.endOfScope(")")
+        XCTAssertTrue(closing.isEndOfScope(.startOfScope("(")))
+        XCTAssertFalse(closing.isEndOfScope(.identifier("foo")))
+    }
+
     func testUnbalancedScopes() {
         let input = "array.map({ return $0 )"
         let output: [Token] = [
