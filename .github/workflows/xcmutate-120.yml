@@ -1,0 +1,79 @@
+name: xcmutate 120
+on:
+  push:
+    branches: [experiment/xcmutate-120]
+permissions:
+  contents: read
+jobs:
+  macos-swift-test:
+    if: github.repository == 'RyoHirota68/SwiftFormat'
+    runs-on: macos-26
+    timeout-minutes: 100
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - run: sysctl -n hw.ncpu; swift --version; swift build --build-tests 2>&1 | tail -1
+      - run: xcmutate-probe/scripts/measure.sh "$RUNNER_TEMP/out" 3 6 12
+      - run: cd xcmutate-probe && scripts/probe.sh "$RUNNER_TEMP/out/probe"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: macos-swift-test, path: "${{ runner.temp }}/out" }
+  linux-swift-test:
+    if: github.repository == 'RyoHirota68/SwiftFormat'
+    runs-on: ubuntu-latest
+    container: swift:6.3
+    timeout-minutes: 100
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - run: nproc; swift --version; swift build --build-tests 2>&1 | tail -1
+      - run: cd xcmutate-probe && scripts/probe.sh "$RUNNER_TEMP/out/probe"
+      - run: xcmutate-probe/scripts/measure.sh "$RUNNER_TEMP/out" 4 8 16
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: linux-swift-test, path: "${{ runner.temp }}/out" }
+  macos-xcmutate:
+    if: github.repository == 'RyoHirota68/SwiftFormat'
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [xcodebuild, swiftpm-shared-process]
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { repository: RyoHirota68/xcmutate, ref: main, path: xcmutate-src, persist-credentials: false }
+      - name: Build xcmutate
+        run: |
+          mv xcmutate-src "$RUNNER_TEMP/xcmutate-src"
+          cd "$RUNNER_TEMP/xcmutate-src" && git log --oneline -1 && swift build -c release 2>&1 | tail -1
+          echo "$RUNNER_TEMP/xcmutate-src/.build/release" >> "$GITHUB_PATH"
+      - name: Run
+        env: { HOW: "${{ matrix.how }}" }
+        run: |
+          git config --global user.name 'CI Test'
+          git config --global user.email 'ci-test@example.invalid'
+          out="$RUNNER_TEMP/out"; mkdir -p "$out"
+          rm -rf xcmutate-probe
+          if [[ "$HOW" == xcodebuild ]]; then
+            mv SwiftFormat.xcodeproj "$RUNNER_TEMP/" 2>/dev/null || true
+            xcodebuild -list 2>&1 | tee "$out/schemes.txt"
+            scheme=$(grep -E '^\s+SwiftFormat-Package$' "$out/schemes.txt" | tr -d ' ' || true); scheme=${scheme:-SwiftFormat}
+            how=(--scheme "$scheme" --destination platform=macOS)
+          else
+            how=(--runner swiftpm --shared-process)
+          fi
+          s=$(date +%s)
+          xcmutate run --package . "${how[@]}" \
+            --only 'Sources/Tokenizer.swift::extension Token.isEndOfScope(_:)::boolean-literal::8cd1eb21c06213e1' \
+            --work-dir "$RUNNER_TEMP/wd" --report json:"$out/result.json" Sources/Tokenizer.swift 2>&1 | tee "$out/run.txt" || true
+          echo "whole run: $(( $(date +%s) - s )) s" | tee -a "$out/run.txt"
+          cp -R "$RUNNER_TEMP/wd/logs" "$out/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: "macos-xcmutate-${{ matrix.how }}", path: "${{ runner.temp }}/out" }
